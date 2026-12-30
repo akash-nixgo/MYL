@@ -1,0 +1,329 @@
+name: Build MYL APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Setup MYL Android Project
+        run: |
+          mkdir -p app/src/main/java/com/myl/app app/src/main/assets app/src/main/res/values app/src/main/res/drawable
+          cp index.html app/src/main/assets/index.html
+          [ -f icon.png ] && cp icon.png app/src/main/res/drawable/myl_icon.png
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "MYL"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+            id("com.android.application") version "8.5.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+            id("com.android.application")
+            id("org.jetbrains.kotlin.android")
+          }
+          android {
+            namespace = "com.myl.app"
+            compileSdk = 34
+            defaultConfig {
+              applicationId = "com.myl.app"
+              minSdk = 24
+              targetSdk = 34
+              versionCode = 1
+              versionName = "1.0"
+            }
+            compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+            implementation("androidx.core:core-ktx:1.13.1")
+            implementation("androidx.appcompat:appcompat:1.7.0")
+            implementation("com.google.android.material:material:1.12.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources><string name="app_name">MYL</string></resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/themes.xml
+          <resources>
+            <style name="Theme.MYL" parent="Theme.MaterialComponents.Light.NoActionBar">
+              <item name="colorPrimary">#5344A9</item>
+              <item name="colorPrimaryDark">#3f3384</item>
+              <item name="android:statusBarColor">#5344A9</item>
+              <item name="android:windowLightStatusBar">false</item>
+            </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.RECORD_AUDIO" />
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+            <application
+              android:allowBackup="true"
+              android:icon="@drawable/myl_icon"
+              android:roundIcon="@drawable/myl_icon"
+              android:label="@string/app_name"
+              android:supportsRtl="true"
+              android:theme="@style/Theme.MYL"
+              android:usesCleartextTraffic="true">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+              <service android:name=".ChatHeadService" android:enabled="true" android:exported="false" android:foregroundServiceType="specialUse">
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Floating Malay language tutor overlay" />
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/myl/app/MainActivity.kt
+          package com.myl.app
+          import android.annotation.SuppressLint
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.webkit.*
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+            private lateinit var webView: WebView
+            @SuppressLint("SetJavaScriptEnabled")
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+              webView = WebView(this)
+              setContentView(webView)
+              webView.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+              }
+              webView.addJavascriptInterface(NativeBridge(), "MYLNative")
+              webView.webViewClient = WebViewClient()
+              webView.webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(r: PermissionRequest?) { r?.grant(r.resources) }
+              }
+              webView.loadUrl("file:///android_asset/index.html")
+            }
+            private fun startChatHeadIfPermitted() {
+              if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Enable 'Display over other apps' for MYL", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                return
+              }
+              val i = Intent(this, ChatHeadService::class.java)
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+            }
+            inner class NativeBridge {
+              @JavascriptInterface fun openChatHead() { runOnUiThread { startChatHeadIfPermitted() } }
+              @JavascriptInterface fun stopChatHead() { runOnUiThread { stopService(Intent(this@MainActivity, ChatHeadService::class.java)) } }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onBackPressed() { if (webView.canGoBack()) webView.goBack() else super.onBackPressed() }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/myl/app/ChatHeadService.kt
+          package com.myl.app
+          import android.annotation.SuppressLint
+          import android.app.*
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Build
+          import android.os.IBinder
+          import android.view.*
+          import android.webkit.*
+          import android.widget.*
+          import androidx.core.app.NotificationCompat
+          import kotlin.math.abs
+
+          class ChatHeadService : Service() {
+            private lateinit var wm: WindowManager
+            private var bubble: TextView? = null
+            private var panel: LinearLayout? = null
+            private var panelOpen = false
+
+            override fun onBind(intent: Intent?): IBinder? = null
+
+            override fun onCreate() {
+              super.onCreate()
+              val chId = "myl_chat_head"
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getSystemService(NotificationManager::class.java)
+                  .createNotificationChannel(NotificationChannel(chId, "MYL Chat Head", NotificationManager.IMPORTANCE_LOW))
+              }
+              val n = NotificationCompat.Builder(this, chId)
+                .setContentTitle("MYL Chat Head Active")
+                .setContentText("Tap the floating bubble anytime to practice Malay")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setOngoing(true).build()
+              startForeground(101, n)
+              wm = getSystemService(WINDOW_SERVICE) as WindowManager
+              showBubble()
+            }
+
+            @SuppressLint("ClickableViewAccessibility")
+            private fun showBubble() {
+              val dp = resources.displayMetrics.density
+              val size = (58 * dp).toInt()
+              val tv = TextView(this).apply {
+                text = "MYL"
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                  shape = GradientDrawable.OVAL
+                  setColor(Color.parseColor("#BB5098"))
+                  setStroke((2 * dp).toInt(), Color.WHITE)
+                }
+                elevation = 10 * dp
+              }
+              val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+              val lp = WindowManager.LayoutParams(size, size, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (resources.displayMetrics.widthPixels - size - (12 * dp).toInt())
+                y = (resources.displayMetrics.heightPixels * 0.45f).toInt()
+              }
+              var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
+              tv.setOnTouchListener { _, ev ->
+                when (ev.action) {
+                  MotionEvent.ACTION_DOWN -> { ix = lp.x; iy = lp.y; tx = ev.rawX; ty = ev.rawY; true }
+                  MotionEvent.ACTION_MOVE -> {
+                    lp.x = ix + (ev.rawX - tx).toInt()
+                    lp.y = iy + (ev.rawY - ty).toInt()
+                    wm.updateViewLayout(tv, lp); true
+                  }
+                  MotionEvent.ACTION_UP -> {
+                    if (abs(ev.rawX - tx) < 12 && abs(ev.rawY - ty) < 12) togglePanel()
+                    else {
+                      val w = resources.displayMetrics.widthPixels
+                      lp.x = if (lp.x + size / 2 < w / 2) (10 * dp).toInt() else w - size - (10 * dp).toInt()
+                      wm.updateViewLayout(tv, lp)
+                    }
+                    true
+                  }
+                  else -> false
+                }
+              }
+              wm.addView(tv, lp)
+              bubble = tv
+            }
+
+            @SuppressLint("SetJavaScriptEnabled")
+            private fun togglePanel() {
+              if (panelOpen) { panel?.let { wm.removeView(it) }; panel = null; panelOpen = false; return }
+              val dp = resources.displayMetrics.density
+              val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                  cornerRadius = 22 * dp
+                  setColor(Color.WHITE)
+                  setStroke((2 * dp).toInt(), Color.parseColor("#5344A9"))
+                }
+                elevation = 14 * dp
+              }
+              val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(Color.parseColor("#5344A9"))
+                setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+              }
+              val title = TextView(this).apply {
+                text = "MYL Quick Practice"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+              }
+              val closeBtn = TextView(this).apply {
+                text = "✕"
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                setPadding((12 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+                setOnClickListener { togglePanel() }
+              }
+              bar.addView(title); bar.addView(closeBtn)
+              val wv = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = true
+                webViewClient = WebViewClient()
+                webChromeClient = WebChromeClient()
+                loadUrl("file:///android_asset/index.html")
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (420 * dp).toInt())
+              }
+              box.addView(bar); box.addView(wv)
+              val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+              val lp = WindowManager.LayoutParams(
+                (resources.displayMetrics.widthPixels * 0.90f).toInt(),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+              ).apply { gravity = Gravity.CENTER }
+              wm.addView(box, lp)
+              panel = box
+              panelOpen = true
+            }
+
+            override fun onDestroy() {
+              super.onDestroy()
+              panel?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+              bubble?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+            }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MYL-ChatHead-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
